@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from app.api.routes import router
 from app.core.config import settings
 from app.services.memory_service import initialize_memory
+from app.services.ai_service import novara_ai
 
 
 @asynccontextmanager
@@ -16,9 +17,15 @@ async def lifespan(app: FastAPI):
     print("NOVARA_AI initialized.")
     print("Conversation memory initialized.")
 
-    yield
+    try:
+        yield
 
-    print("NOVARA_AI shutting down.")
+    finally:
+        print("NOVARA_AI shutting down.")
+
+        novara_ai.shutdown_memory_executor(wait=True)
+
+        print("NOVARA background memory executor stopped.")
 
 
 app = FastAPI(

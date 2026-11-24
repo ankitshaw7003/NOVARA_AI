@@ -71,3 +71,40 @@ def test_clear_memory(test_database):
 
     assert get_recent_messages() == []
 
+
+def test_memory_isolated_between_sessions(test_database):
+
+    save_message("user", "Message from A", "session_A")
+    save_message("user", "Message from B", "session_B")
+
+    session_a = get_recent_messages(session_id="session_A")
+    session_b = get_recent_messages(session_id="session_B")
+
+    assert len(session_a) == 1
+    assert len(session_b) == 1
+
+    assert session_a[0]["content"] == "Message from A"
+    assert session_b[0]["content"] == "Message from B"
+
+
+def test_clear_only_selected_session(test_database):
+
+    save_message("user", "Keep this", "session_A")
+    save_message("user", "Delete this", "session_B")
+
+    clear_memory("session_B")
+
+    assert len(get_recent_messages(session_id="session_A")) == 1
+
+    assert get_recent_messages(session_id="session_B") == []
+
+
+def test_existing_default_session_compatibility(test_database):
+
+    save_message("user", "Old-style message")
+
+    messages = get_recent_messages()
+
+    assert len(messages) == 1
+    assert messages[0]["content"] == "Old-style message"
+
