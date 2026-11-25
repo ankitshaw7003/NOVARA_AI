@@ -1,4 +1,3 @@
-
 import pytest
 
 import app.services.memory_retrieval_service as retrieval_module
@@ -271,3 +270,124 @@ def test_rejects_invalid_limit(monkeypatch):
             limit=True,
         )
 
+
+def test_normalizes_relevance_score_between_zero_and_one_hundred():
+
+    service = retrieval_module.MemoryRetrievalService()
+
+    score = service.normalize_relevance_score(
+        "current project",
+        14,
+    )
+
+    assert 0 <= score <= 100
+
+
+def test_zero_relevance_normalizes_to_zero():
+
+    service = retrieval_module.MemoryRetrievalService()
+
+    assert service.normalize_relevance_score(
+        "current project",
+        0,
+    ) == 0.0
+
+
+def test_combined_score_uses_seventy_five_twenty_five_weights():
+
+    service = retrieval_module.MemoryRetrievalService()
+
+    score = service.calculate_combined_score(
+        normalized_relevance=80,
+        importance=60,
+    )
+
+    assert score == 75.0
+
+
+def test_retrieval_adds_importance_and_combined_scores(
+    monkeypatch,
+):
+
+    patch_memories(
+        monkeypatch,
+        sample_memories(),
+    )
+
+    results = (
+        retrieval_module.memory_retrieval_service
+        .retrieve_relevant_memories(
+            "What programming language do I prefer for backend development?"
+        )
+    )
+
+    assert results
+
+    result = results[0]
+
+    assert "relevance_score" in result
+    assert "normalized_relevance_score" in result
+    assert "importance_score" in result
+    assert "importance_label" in result
+    assert "combined_score" in result
+
+    assert 0 <= result["normalized_relevance_score"] <= 100
+    assert 0 <= result["importance_score"] <= 100
+    assert isinstance(result["importance_label"], str)
+
+    expected_combined = round(
+        result["normalized_relevance_score"] * 0.75
+        + result["importance_score"] * 0.25,
+        2,
+    )
+
+    assert result["combined_score"] == expected_combined
+
+
+def test_results_are_sorted_by_combined_score(monkeypatch):
+
+    patch_memories(
+        monkeypatch,
+        sample_memories(),
+    )
+
+    results = (
+        retrieval_module.memory_retrieval_service
+        .retrieve_relevant_memories(
+            "Tell me about my current project and backend language",
+            limit=10,
+        )
+    )
+
+    combined_scores = [
+        result["combined_score"]
+        for result in results
+    ]
+
+    assert combined_scores == sorted(
+        combined_scores,
+        reverse=True,
+    )
+
+
+def test_retrieval_preserves_raw_relevance_score(monkeypatch):
+
+    memories = sample_memories()
+    patch_memories(monkeypatch, memories)
+
+    service = retrieval_module.MemoryRetrievalService()
+
+    results = service.retrieve_relevant_memories(
+        "Tell me about my current project"
+    )
+
+    assert results
+
+    for result in results:
+
+        expected_score = service.calculate_score(
+            "Tell me about my current project",
+            result,
+        )
+
+        assert result["relevance_score"] == expected_score
