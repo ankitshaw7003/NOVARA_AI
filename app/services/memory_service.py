@@ -559,3 +559,49 @@ def delete_long_term_memory(memory_id: int):
 
         return cursor.rowcount > 0
 
+
+def delete_long_term_memories(
+    category: str | None = None,
+):
+    """
+    Delete long-term memories.
+
+    category=None deletes all long-term memories.
+    A category deletes only memories in that category.
+
+    Returns:
+        int: Number of deleted memories.
+    """
+
+    if category is not None:
+
+        if not isinstance(category, str):
+            raise ValueError("Invalid memory category.")
+
+        category = category.strip().lower()
+
+        if not category or len(category) > 50:
+            raise ValueError("Invalid memory category.")
+
+    with get_connection() as connection:
+
+        if category is None:
+
+            cursor = connection.execute(
+                """
+                DELETE FROM long_term_memories
+                """
+            )
+
+        else:
+
+            cursor = connection.execute(
+                """
+                DELETE FROM long_term_memories
+                WHERE category = ?
+                """,
+                (category,),
+            )
+
+        return cursor.rowcount
+
