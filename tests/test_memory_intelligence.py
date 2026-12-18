@@ -210,6 +210,12 @@ def test_semantic_duplicate_with_high_confidence_is_eligible(
                     "relation": "duplicate",
                     "confidence": 0.99,
                     "reason": "Both describe the same backend language preference.",
+                    "subject_match": True,
+                    "same_context": True,
+                    "same_scope": True,
+                    "temporal_update": False,
+                    "superseded": False,
+                    "context_ambiguous": False,
                 }
             ]
         }),
