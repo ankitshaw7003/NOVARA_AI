@@ -4,6 +4,7 @@ import re
 import threading
 
 from app.services.memory_intelligence_service import memory_intelligence_service
+from app.services.memory_intelligence_report_service import memory_intelligence_report_service
 from app.services.memory_service import (
     delete_long_term_memories,
     get_long_term_memories,
@@ -255,57 +256,9 @@ class MemoryManagementService:
 
     @staticmethod
     def _format_intelligence_report(result):
-        comparisons = result.get("comparisons", [])
-
-        exact_duplicates = [
-            item for item in comparisons
-            if item.get("relation") == "exact_duplicate"
-        ]
-
-        semantic_duplicates = [
-            item for item in comparisons
-            if item.get("relation") == "semantic_duplicate"
-        ]
-
-        conflicts = [
-            item for item in comparisons
-            if item.get("relation") == "conflict"
-        ]
-
-        lines = [
-            "NOVARA memory intelligence report",
-            f"Memories analyzed: {result.get('memory_count', 0)}",
-            f"Exact duplicate pairs: {len(exact_duplicates)}",
-            f"Semantic duplicate candidates: {len(semantic_duplicates)}",
-            f"Conflicting memory pairs: {len(conflicts)}",
-            f"Analysis status: {result.get('status', 'unknown')}",
-        ]
-
-        findings = exact_duplicates + semantic_duplicates + conflicts
-
-        if findings:
-            lines.append("")
-            lines.append("Findings:")
-
-            for item in findings[:25]:
-                lines.append(
-                    f"- {item.get('relation')}: "
-                    f"{item.get('left_key')} = "
-                    f"{item.get('left_value')} | "
-                    f"{item.get('right_key')} = "
-                    f"{item.get('right_value')} "
-                    f"(confidence {item.get('confidence', 0):.2f})"
-                )
-        else:
-            lines.append("")
-            lines.append("No duplicates or conflicts were detected.")
-
-        lines.append("")
-        lines.append(
-            "This audit is read-only. No memories were changed or deleted."
-        )
-
-        return "\\n".join(lines)
+        """Render analysis through the structured, read-only report service."""
+        report = memory_intelligence_report_service.build_report(result)
+        return report["message"]
 
     def process_request(
         self,
