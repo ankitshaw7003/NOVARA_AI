@@ -3,6 +3,7 @@ import logging
 import re
 import threading
 
+from app.services.memory_intelligence_service import memory_intelligence_service
 from app.services.memory_service import (
     delete_long_term_memories,
     get_long_term_memories,
@@ -25,6 +26,18 @@ class MemoryManagementService:
 
     Pending confirmations are isolated by session.
     """
+
+    INTELLIGENCE_PATTERNS = [
+        r"\\baudit my memories\\b",
+        r"\\banalyze my memories\\b",
+        r"\\banalyse my memories\\b",
+        r"\\breview my memories\\b",
+        r"\\bcheck my memories for duplicates\\b",
+        r"\\bfind duplicate memories\\b",
+        r"\\bfind conflicting memories\\b",
+        r"\\bcheck memory conflicts\\b",
+        r"\\bmemory intelligence report\\b",
+    ]
 
     RETRIEVAL_PATTERNS = [
         r"\bwhat do you remember about me\b",
@@ -210,36 +223,11 @@ class MemoryManagementService:
         user_message: str,
         session_id: str = "default",
     ):
-
         message = self._normalize_message(user_message)
         session_id = validate_session_id(session_id)
 
         with self._lock:
             pending = self._pending_deletions.get(session_id)
-
-        if pending is None:
-            return {
-                "status": "no_pending_confirmation",
-                "message": "There is no pending memory deletion.",
-            }
-
-        if message in self.NO_PATTERNS:
-
-            with self._lock:
-                self._pending_deletions.pop(session_id, None)
-
-            return {
-                "status": "cancelled",
-                "message": "Memory deletion has been cancelled.",
-            }
-
-        if message in self.YES_PATTERNS:
-
-            with self._lock:
-                pending = self._pending_deletions.pop(
-                    session_id,
-                    None,
-                )
 
             if pending is None:
                 return {
@@ -247,22 +235,83 @@ class MemoryManagementService:
                     "message": "There is no pending memory deletion.",
                 }
 
-            return self._execute_deletion(pending)
+            if message in self.NO_PATTERNS:
+                self._pending_deletions.pop(session_id, None)
 
-        return {
-            "status": "confirmation_required",
-            "message": (
-                "Please reply YES to confirm deletion "
-                "or NO to cancel it."
-            ),
-        }
+                return {
+                    "status": "cancelled",
+                    "message": "Memory deletion has been cancelled.",
+                }
+
+            if message not in self.YES_PATTERNS:
+                return None
+
+            # Keep the pending request until deletion succeeds.
+            result = self._execute_deletion(pending)
+
+            self._pending_deletions.pop(session_id, None)
+
+            return result
+
+    @staticmethod
+    def _format_intelligence_report(result):
+        comparisons = result.get("comparisons", [])
+
+        exact_duplicates = [
+            item for item in comparisons
+            if item.get("relation") == "exact_duplicate"
+        ]
+
+        semantic_duplicates = [
+            item for item in comparisons
+            if item.get("relation") == "semantic_duplicate"
+        ]
+
+        conflicts = [
+            item for item in comparisons
+            if item.get("relation") == "conflict"
+        ]
+
+        lines = [
+            "NOVARA memory intelligence report",
+            f"Memories analyzed: {result.get('memory_count', 0)}",
+            f"Exact duplicate pairs: {len(exact_duplicates)}",
+            f"Semantic duplicate candidates: {len(semantic_duplicates)}",
+            f"Conflicting memory pairs: {len(conflicts)}",
+            f"Analysis status: {result.get('status', 'unknown')}",
+        ]
+
+        findings = exact_duplicates + semantic_duplicates + conflicts
+
+        if findings:
+            lines.append("")
+            lines.append("Findings:")
+
+            for item in findings[:25]:
+                lines.append(
+                    f"- {item.get('relation')}: "
+                    f"{item.get('left_key')} = "
+                    f"{item.get('left_value')} | "
+                    f"{item.get('right_key')} = "
+                    f"{item.get('right_value')} "
+                    f"(confidence {item.get('confidence', 0):.2f})"
+                )
+        else:
+            lines.append("")
+            lines.append("No duplicates or conflicts were detected.")
+
+        lines.append("")
+        lines.append(
+            "This audit is read-only. No memories were changed or deleted."
+        )
+
+        return "\\n".join(lines)
 
     def process_request(
         self,
         user_message: str,
         session_id: str = "default",
     ):
-
         message = self._normalize_message(user_message)
         session_id = validate_session_id(session_id)
 
@@ -272,38 +321,71 @@ class MemoryManagementService:
         if len(message) > 10000:
             raise ValueError("Message is too long.")
 
-        # Never replace an existing pending deletion with a new
-        # request. The user must first confirm or cancel it.
         with self._lock:
             has_pending = session_id in self._pending_deletions
 
         if has_pending:
-            return self.handle_confirmation(
-                message,
-                session_id,
+            if (
+                message in self.YES_PATTERNS
+                or message in self.NO_PATTERNS
+            ):
+                return self.handle_confirmation(
+                    message,
+                    session_id,
+                )
+
+            # Clearly conversational questions should reach the AI.
+            conversational_starts = (
+                "what ",
+                "what's ",
+                "whats ",
+                "who ",
+                "where ",
+                "when ",
+                "why ",
+                "how ",
+                "explain ",
+                "tell me ",
+                "can you ",
+                "could you ",
+                "help me ",
             )
 
-        # Handle complete deletion before category deletion.
+            if message.endswith("?") or message.startswith(
+                conversational_starts
+            ):
+                return {
+                    "status": "not_a_memory_management_request",
+                    "message": (
+                        "This message does not match a supported "
+                        "memory management operation."
+                    ),
+                }
+
+            return {
+                "status": "confirmation_required",
+                "message": (
+                    "Please reply YES to confirm deletion "
+                    "or NO to cancel it."
+                ),
+            }
+
         if self._matches_any(
             message,
             self.DELETE_ALL_PATTERNS,
         ):
-
             return self._create_confirmation(
                 session_id=session_id,
                 operation="delete_all",
             )
 
-        # Category-specific deletion.
         if self._matches_any(
             message,
             self.DELETE_CATEGORY_PATTERNS,
         ):
-
             category = self._detect_category(message)
 
             if category is None:
-
                 return {
                     "status": "clarification_required",
                     "message": (
@@ -319,15 +401,11 @@ class MemoryManagementService:
                 category=category,
             )
 
-        # Retrieve stored memories.
         if self._matches_any(
             message,
             self.RETRIEVAL_PATTERNS,
         ):
-
-            memories = get_long_term_memories(
-                limit=200,
-            )
+            memories = get_long_term_memories(limit=200)
 
             return {
                 "status": "retrieved",

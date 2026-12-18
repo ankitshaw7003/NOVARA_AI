@@ -1,4 +1,3 @@
-
 import httpx
 import json
 import logging
@@ -18,6 +17,9 @@ from app.services.memory_retrieval_service import (
 )
 from app.services.memory_extraction_service import (
     memory_extraction_service,
+)
+from app.services.memory_management_service import (
+    memory_management_service,
 )
 
 
@@ -183,6 +185,108 @@ class NOVARAAI:
 
         logger.info(
             "NOVARA background memory executor stopped."
+        )
+
+    def _format_memory_management_response(self, result):
+
+        if not isinstance(result, dict):
+            return None
+
+        status = result.get("status")
+
+        if (
+            status == "not_a_memory_management_request"
+            or not isinstance(status, str)
+        ):
+            return None
+
+        message = result.get("message", "")
+
+        if not isinstance(message, str):
+            message = ""
+
+        if status != "retrieved":
+            return message or "Memory management request processed."
+
+        memories = result.get("memories", [])
+
+        if not isinstance(memories, list) or not memories:
+            return (
+                message
+                or "I don't currently have any saved long-term memories."
+            )
+
+        lines = []
+
+        for memory in memories:
+
+            if not isinstance(memory, dict):
+                continue
+
+            category = memory.get("category")
+            key = memory.get("memory_key")
+            value = memory.get("memory_value")
+
+            if not all(
+                isinstance(item, str) and item.strip()
+                for item in (category, key, value)
+            ):
+                continue
+
+            lines.append(
+                f"- [{category}] {key}: {value}"
+            )
+
+        if not lines:
+            return (
+                message
+                or "I don't currently have any readable saved memories."
+            )
+
+        heading = message or "Here are the long-term memories I have saved:"
+
+        return heading + "\n\n" + "\n".join(lines)
+
+    def _process_memory_management(
+        self,
+        user_message: str,
+        session_id: str,
+    ):
+
+        try:
+
+            result = memory_management_service.process_request(
+                user_message,
+                session_id=session_id,
+            )
+
+        except Exception:
+
+            logger.exception(
+                "Memory management request failed."
+            )
+
+            raise
+
+        return self._format_memory_management_response(result)
+
+    def _save_memory_management_exchange(
+        self,
+        user_message: str,
+        answer: str,
+        session_id: str,
+    ):
+
+        save_message(
+            "user",
+            user_message,
+            session_id,
+        )
+
+        save_message(
+            "assistant",
+            answer,
+            session_id,
         )
 
     def build_memory_context(self, user_message: str):
@@ -434,6 +538,22 @@ class NOVARAAI:
 
         session_id = validate_session_id(session_id)
 
+        management_answer = self._process_memory_management(
+            user_message,
+            session_id,
+        )
+
+        if management_answer is not None:
+
+            self._save_memory_management_exchange(
+                user_message,
+                management_answer,
+                session_id,
+            )
+
+            yield management_answer
+            return
+
         messages = self.build_messages(
             user_message,
             session_id,
@@ -543,6 +663,26 @@ class NOVARAAI:
 
         session_id = validate_session_id(session_id)
 
+        management_answer = self._process_memory_management(
+            user_message,
+            session_id,
+        )
+
+        if management_answer is not None:
+
+            self._save_memory_management_exchange(
+                user_message,
+                management_answer,
+                session_id,
+            )
+
+            return {
+                "assistant": "NOVARA",
+                "provider": "memory",
+                "response": management_answer,
+                "session_id": session_id,
+            }
+
         messages = self.build_messages(
             user_message,
             session_id,
@@ -611,4 +751,3 @@ class NOVARAAI:
 
 
 novara_ai = NOVARAAI()
-

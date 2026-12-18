@@ -1,3 +1,4 @@
+
 import json
 import logging
 import re
@@ -217,7 +218,81 @@ class MemoryExtractionService:
 
         return None
 
-    def _process_explicit_corrections(self, memories: list[dict]):
+    @staticmethod
+    def _value_is_explicitly_mentioned(
+        user_message: str,
+        existing_value: str,
+    ) -> bool:
+        """
+        Return True only when the complete existing value
+        appears explicitly in the user's correction.
+
+        This prevents category-only or unrelated-memory
+        fallback corrections.
+        """
+
+        if not isinstance(existing_value, str):
+            return False
+
+        existing_value = existing_value.strip()
+
+        if not existing_value:
+            return False
+
+        escaped_value = re.escape(existing_value)
+
+        pattern = re.compile(
+            r"(?<!\w)"
+            + escaped_value
+            + r"(?!\w)",
+            re.IGNORECASE,
+        )
+
+        return bool(pattern.search(user_message))
+
+    def _find_correction_target(
+        self,
+        category: str,
+        memory_key: str,
+        user_message: str,
+    ):
+        """
+        Resolve a correction target safely.
+
+        Priority:
+        1. Exact existing memory key.
+        2. Exactly one existing value explicitly mentioned
+           in the user's correction.
+        3. Otherwise, do not select a target.
+        """
+
+        existing_memories = self._get_category_memories(category)
+
+        for existing in existing_memories:
+            if existing.get("memory_key") == memory_key:
+                return existing, "exact_key"
+
+        mentioned_candidates = []
+
+        for existing in existing_memories:
+            existing_value = existing.get("memory_value", "")
+
+            if self._value_is_explicitly_mentioned(
+                user_message,
+                existing_value,
+            ):
+                mentioned_candidates.append(existing)
+
+        if len(mentioned_candidates) == 1:
+            return mentioned_candidates[0], "explicit_old_value"
+
+        return None, "missing_or_ambiguous"
+
+    def _process_explicit_corrections(
+        self,
+        memories: list[dict],
+        user_message: str,
+    ):
         results = []
         updated_categories = set()
 
@@ -228,18 +303,25 @@ class MemoryExtractionService:
 
             existing_memories = self._get_category_memories(category)
 
-            exact_match = None
-
-            for existing in existing_memories:
-                if existing.get("memory_key") == memory_key:
-                    exact_match = existing
-                    break
+            target_memory, match_reason = self._find_correction_target(
+                category=category,
+                memory_key=memory_key,
+                user_message=user_message,
+            )
 
             storage_status = "conflict"
-            target_memory = None
 
-            if exact_match is not None:
-                existing_value = exact_match.get(
+            if not existing_memories:
+                storage_status = "not_found"
+
+            elif target_memory is None:
+                storage_status = "conflict"
+
+            elif category in updated_categories:
+                storage_status = "conflict"
+
+            else:
+                existing_value = target_memory.get(
                     "memory_value",
                     "",
                 )
@@ -250,34 +332,16 @@ class MemoryExtractionService:
                 ):
                     storage_status = "unchanged"
 
-                elif category in updated_categories:
-                    storage_status = "conflict"
-
                 else:
-                    target_memory = exact_match
+                    storage_status = correct_long_term_memory(
+                        category=category,
+                        memory_key=target_memory["memory_key"],
+                        new_value=memory_value,
+                        source="user_correction",
+                    )
 
-            elif not existing_memories:
-                storage_status = "not_found"
-
-            elif len(existing_memories) == 1:
-                if category not in updated_categories:
-                    target_memory = existing_memories[0]
-                else:
-                    storage_status = "conflict"
-
-            else:
-                storage_status = "conflict"
-
-            if target_memory is not None:
-                storage_status = correct_long_term_memory(
-                    category=category,
-                    memory_key=target_memory["memory_key"],
-                    new_value=memory_value,
-                    source="user_correction",
-                )
-
-                if storage_status == "updated":
-                    updated_categories.add(category)
+                    if storage_status == "updated":
+                        updated_categories.add(category)
 
             result = {
                 **memory,
@@ -289,9 +353,11 @@ class MemoryExtractionService:
 
             logger.info(
                 "Explicit memory correction processed: "
-                "category=%s key=%s status=%s",
+                "category=%s requested_key=%s "
+                "match_reason=%s status=%s",
                 category,
                 memory_key,
+                match_reason,
                 storage_status,
             )
 
@@ -481,7 +547,10 @@ class MemoryExtractionService:
         memories = self.extract_memories(user_message)
 
         if self._has_explicit_correction_intent(user_message):
-            return self._process_explicit_corrections(memories)
+            return self._process_explicit_corrections(
+                memories,
+                user_message,
+            )
 
         saved_memories = []
 
