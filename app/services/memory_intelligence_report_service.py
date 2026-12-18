@@ -80,6 +80,70 @@ class MemoryIntelligenceReportService:
             "evidence does not establish that they are duplicates."
         )
 
+    def _context_review_required(
+        self,
+        comparison: dict[str, Any],
+    ) -> bool:
+        """Detect explicit signals that a comparison needs contextual review.
+
+        These flags must come from the upstream comparison data. The report
+        layer does not guess dates, scopes, or subject identity from wording.
+        """
+        review_flags = (
+            "temporal_update",
+            "is_temporal_update",
+            "different_context",
+            "context_mismatch",
+            "different_scope",
+            "scope_mismatch",
+            "superseded",
+            "is_superseded",
+            "uncertain_context",
+            "context_ambiguous",
+        )
+
+        if any(comparison.get(flag) is True for flag in review_flags):
+            return True
+
+        same_context = comparison.get("same_context")
+        same_scope = comparison.get("same_scope")
+
+        if same_context is False or same_scope is False:
+            return True
+
+        return False
+
+    def _conservative_proposal(
+        self,
+        relation: str,
+        confidence: float,
+        comparison: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Require explicit contextual review for ambiguous findings."""
+        if self._context_review_required(comparison):
+            return {
+                "action": "review_context",
+                "description": (
+                    "Check whether these memories refer to different times, "
+                    "contexts, scopes, or updated information before treating "
+                    "them as duplicates or contradictions."
+                ),
+                "requires_user_approval": True,
+            }
+
+        if relation == "conflict" and confidence < 0.90:
+            return {
+                "action": "manual_review",
+                "description": (
+                    "The conflict confidence is below the correction threshold. "
+                    "Verify the subject, context, and recency of both memories "
+                    "before proposing a correction."
+                ),
+                "requires_user_approval": True,
+            }
+
+        return self._proposal(relation, confidence)
+
     def _proposal(
         self,
         relation: str,
@@ -173,20 +237,29 @@ class MemoryIntelligenceReportService:
 
         finding_id = comparison.get("id") or f"finding-{index + 1}"
 
+        explanation = self._explain_finding(
+            relation,
+            confidence,
+            comparison,
+        )
+
+        if self._context_review_required(comparison):
+            explanation += (
+                " Explicit context or temporal ambiguity was detected; "
+                "this finding should not be treated as a confirmed "
+                "contradiction or duplicate."
+            )
+
         finding = {
             "finding_id": str(finding_id),
             "category": relation,
             "confidence": confidence,
             "confidence_level": self._confidence_level(confidence),
-            "explanation": self._explain_finding(
-                relation,
-                confidence,
-                comparison,
-            ),
+            "explanation": explanation,
             "memory_a": memory_a,
             "memory_b": memory_b,
             "priority": self.PRIORITY[relation],
-            "proposal": self._proposal(relation, confidence),
+            "proposal": self._conservative_proposal(relation, confidence, comparison),
             "source": "memory_intelligence_analysis",
         }
 
